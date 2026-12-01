@@ -9,11 +9,15 @@ use crate::{
     sideload::{
         TeamSelection,
         application::{Application, SpecialApp},
-        builder::MaxCertsBehavior,
+        builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
         cert_identity::CertificateIdentity,
         sign,
     },
-    util::{callbacks::MaxCertsCallback, device::IdeviceInfo, storage::SideloadingStorage},
+    util::{
+        callbacks::{ExtensionsBehaviorCallback, MaxCertsCallback},
+        device::IdeviceInfo,
+        storage::SideloadingStorage,
+    },
 };
 
 use std::path::PathBuf;
@@ -24,19 +28,19 @@ use plist::Dictionary;
 use rootcause::{option_ext::OptionExt, prelude::*};
 use tracing::info;
 
-pub struct Sideloader<C: MaxCertsCallback> {
+pub struct Sideloader<C: MaxCertsCallback, E: ExtensionsBehaviorCallback> {
     team_selection: TeamSelection,
     storage: Box<dyn SideloadingStorage>,
     dev_session: DeveloperSession,
     machine_name: String,
     apple_email: String,
     max_certs_behavior: MaxCertsBehavior<C>,
-    //extensions_behavior: ExtensionsBehavior,
+    extensions_behavior: ExtensionsBehaviorSelection<E>,
     delete_app_after_install: bool,
     team: Option<DeveloperTeam>,
 }
 
-impl<C: MaxCertsCallback> Sideloader<C> {
+impl<C: MaxCertsCallback, E: ExtensionsBehaviorCallback> Sideloader<C, E> {
     /// Construct a new `Sideloader` instance with the provided configuration
     ///
     /// See [`crate::sideload::SideloaderBuilder`] for more details and a more convenient way to construct a `Sideloader`.
@@ -47,7 +51,7 @@ impl<C: MaxCertsCallback> Sideloader<C> {
         max_certs_behavior: MaxCertsBehavior<C>,
         machine_name: String,
         storage: Box<dyn SideloadingStorage>,
-        //extensions_behavior: ExtensionsBehavior,
+        extensions_behavior: ExtensionsBehaviorSelection<E>,
         delete_app_after_install: bool,
     ) -> Self {
         Sideloader {
@@ -57,13 +61,15 @@ impl<C: MaxCertsCallback> Sideloader<C> {
             machine_name,
             apple_email,
             max_certs_behavior,
-            //extensions_behavior,
+            extensions_behavior,
             delete_app_after_install,
             team: None,
         }
     }
 
     /// Sign the app at the provided path and return the path to the signed app bundle (in a temp dir). To sign and install, see [`Self::install_app`].
+    /// `pairing_file` is the optional pairing file to be encrypted and placed in the bundle if installing AltStore.
+    /// `device_udid` is the optional device UDID to be used for AltStore pairing file injection.
     pub async fn sign_app<F, Fut>(
         &mut self,
         app_path: PathBuf,
@@ -71,6 +77,8 @@ impl<C: MaxCertsCallback> Sideloader<C> {
         // this will be replaced with proper entitlement handling later
         increased_memory_limit: bool,
         progress_callback: Option<F>,
+        pairing_file: Option<&[u8]>,
+        device_udid: Option<&str>,
     ) -> Result<(PathBuf, Option<SpecialApp>), Report>
     where
         F: Fn(f32) -> Fut,
@@ -102,11 +110,13 @@ impl<C: MaxCertsCallback> Sideloader<C> {
         let main_app_name = app.main_app_name()?;
         let main_app_id_str = format!("{}.{}", main_bundle_id, team.team_id);
         app.update_bundle_id(&main_bundle_id, &main_app_id_str)?;
+
+        let extensions_behavior = self
+            .extensions_behavior
+            .behavior(app.bundle.app_extensions())
+            .await?;
         let mut app_ids = app
-            .register_app_ids(
-                /*&self.extensions_behavior, */ &mut self.dev_session,
-                &team,
-            )
+            .register_app_ids(&extensions_behavior, &mut self.dev_session, &team)
             .await?;
         let main_app_id = match app_ids
             .iter()
@@ -158,9 +168,15 @@ impl<C: MaxCertsCallback> Sideloader<C> {
 
         info!("App IDs configured");
 
-        app.apply_special_app_behavior(&special, &group_identifier, &cert_identity)
-            .await
-            .context("Failed to modify app bundle")?;
+        app.apply_special_app_behavior(
+            &special,
+            &group_identifier,
+            &cert_identity,
+            pairing_file,
+            device_udid,
+        )
+        .await
+        .context("Failed to modify app bundle")?;
 
         let main_provisioning_profile = self
             .dev_session
@@ -169,25 +185,45 @@ impl<C: MaxCertsCallback> Sideloader<C> {
 
         let mut provisioning_profiles: Vec<(String, Profile, Dictionary)> = Vec::new();
 
-        for id in app_ids
-            .into_iter()
-            .filter(|id| id.identifier != main_app_id.identifier)
-        {
-            let bundle_id = id.identifier.clone();
+        match extensions_behavior {
+            ExtensionsBehavior::ReuseMain => {
+                // For each extension bundle id, push the main provisioning profile and entitlements to the provisioning_profiles vector
+                let main_entitlements =
+                    ProvisioningProfile::parse(main_provisioning_profile.encoded_profile.as_ref())?
+                        .entitlements()
+                        .clone();
+                let extensions = app.bundle.app_extensions();
+                for ext in extensions {
+                    provisioning_profiles.push((
+                        ext.bundle_identifier().unwrap_or_default().to_string(),
+                        main_provisioning_profile.clone(),
+                        main_entitlements.clone(),
+                    ));
+                }
+            }
+            ExtensionsBehavior::RegisterAll => {
+                for id in app_ids
+                    .into_iter()
+                    .filter(|id| id.identifier != main_app_id.identifier)
+                {
+                    let bundle_id = id.identifier.clone();
 
-            let profile = self
-                .dev_session
-                .download_team_provisioning_profile(&team, &id, None)
-                .await
-                .context(format!(
-                    "Failed to download provisioning profile for {}",
-                    bundle_id
-                ))?;
+                    let profile = self
+                        .dev_session
+                        .download_team_provisioning_profile(&team, &id, None)
+                        .await
+                        .context(format!(
+                            "Failed to download provisioning profile for {}",
+                            bundle_id
+                        ))?;
 
-            let parsed_profile = ProvisioningProfile::parse(profile.encoded_profile.as_ref())?;
-            let entitlements = parsed_profile.entitlements().clone();
+                    let parsed_profile =
+                        ProvisioningProfile::parse(profile.encoded_profile.as_ref())?;
+                    let entitlements = parsed_profile.entitlements().clone();
 
-            provisioning_profiles.push((bundle_id, profile, entitlements));
+                    provisioning_profiles.push((bundle_id, profile, entitlements));
+                }
+            }
         }
 
         if let Some(callback) = &progress_callback {
@@ -217,7 +253,7 @@ impl<C: MaxCertsCallback> Sideloader<C> {
             &mut app,
             &cert_identity,
             &main_provisioning_profile,
-            &provisioning_profiles,
+            &mut provisioning_profiles,
             &special,
             &team,
             progress_callback,
@@ -233,6 +269,8 @@ impl<C: MaxCertsCallback> Sideloader<C> {
     #[cfg(feature = "install")]
     /// Sign and install an app to a device.
     /// This is more intended to be a helper function for simple use cases, for more complex scenarios you should call `sign_app` and `install_app` separately.
+    /// `pairing_file` is the optional pairing file to be encrypted and placed in the bundle if installing AltStore.
+    /// `device_udid` is the optional device UDID to be used for AltStore pairing file injection.
     pub async fn install_app<F, Fut>(
         &mut self,
         device_provider: &impl IdeviceProvider,
@@ -240,6 +278,7 @@ impl<C: MaxCertsCallback> Sideloader<C> {
         // this is gross but will be replaced with proper entitlement handling later
         increased_memory_limit: bool,
         progress_callback: Option<F>,
+        pairing_file: Option<&[u8]>,
     ) -> Result<Option<SpecialApp>, Report>
     where
         F: Fn(f32) -> Fut,
@@ -258,6 +297,8 @@ impl<C: MaxCertsCallback> Sideloader<C> {
                 Some(team),
                 increased_memory_limit,
                 progress_callback,
+                pairing_file,
+                Some(&device_info.udid),
             )
             .await?;
 
@@ -294,13 +335,30 @@ impl<C: MaxCertsCallback> Sideloader<C> {
         app_path: PathBuf,
         increased_memory_limit: bool,
         progress_callback: Option<F>,
+        pairing_file: Option<&[u8]>,
     ) -> Result<Option<SpecialApp>, Report>
-    where F: Fn(f32) -> Fut, Fut: Future<Output = ()> {
+    where
+        F: Fn(f32) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         let team = self.get_team().await?;
-        self.dev_session.ensure_device_registered(&team, &device.name, &device.udid, None).await?;
-        let (signed_path, special) = self.sign_app(app_path, Some(team), increased_memory_limit, progress_callback).await?;
-        let result = crate::sideload::install::install_app_rsd(provider, handshake, &signed_path, |_| {}).await
-            .context("Failed to install app through RemotePairing");
+        self.dev_session
+            .ensure_device_registered(&team, &device.name, &device.udid, None)
+            .await?;
+        let (signed_path, special) = self
+            .sign_app(
+                app_path,
+                Some(team),
+                increased_memory_limit,
+                progress_callback,
+                pairing_file,
+                Some(&device.udid),
+            )
+            .await?;
+        let result =
+            crate::sideload::install::install_app_rsd(provider, handshake, &signed_path, |_| {})
+                .await
+                .context("Failed to install app through RemotePairing");
         if self.delete_app_after_install {
             if let Err(error) = isideload_vfs::fs::remove_dir_all(&signed_path) {
                 tracing::warn!("Failed to remove temporary signed app file: {}", error);

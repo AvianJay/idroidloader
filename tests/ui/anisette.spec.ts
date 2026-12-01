@@ -1,10 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-for (const oldServer of ["ani.sidestore.io", "https://old-custom.example.invalid"]) {
+for (const [key, oldServer] of [
+  ["anisetteServer", "ani.sidestore.io"],
+  ["anisetteServerWin", "ani.jkcoxson.com"],
+  ["anisetteServerWin", "ani2.stikstore.app"],
+]) {
   test(`retires the old Anisette setting ${oldServer} for new logins`, async ({ page }) => {
-    await page.addInitScript((server) => {
-      localStorage.setItem("fixture-settings", JSON.stringify({ anisetteServer: server }));
-    }, oldServer);
+    await page.addInitScript(([key, server]) => {
+      localStorage.setItem("fixture-settings", JSON.stringify({ [key]: server }));
+    }, [key, oldServer]);
     await page.goto("/tests/harness.html?credentials");
     await expect(page.getByRole("button", { name: "Anisette Server:" })).toContainText("Jkcoxson");
     await page.getByPlaceholder("Apple ID Email...").fill("fixture@example.invalid");
@@ -12,7 +16,7 @@ for (const oldServer of ["ani.sidestore.io", "https://old-custom.example.invalid
     await page.getByRole("button", { name: "Login", exact: true }).click();
     await expect(page.getByRole("button", { name: "Sign Out" })).toBeVisible();
     const call = await page.evaluate(() => (window as any).testCalls.find((c: any) => c.command === "login_new"));
-    expect(call.args.anisetteServer).toBe("ani.jkcoxson.com");
+    expect(call.args.anisetteServer).toBe("mac-ani.jkcoxson.com");
   });
 }
 
@@ -25,13 +29,13 @@ test("the supported secondary server persists and is used by saved login", async
   await page.goto("/tests/harness.html?credentials&updater");
   const server = page.getByRole("button", { name: "Anisette Server:" });
   await server.click();
-  await expect(page.getByRole("option")).toHaveCount(2);
-  await page.getByRole("option", { name: "StikStore (secondary)", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("fixture-settings") || "{}").anisetteServerWin)).toBe("ani2.stikstore.app");
+  await expect(page.getByRole("option")).toContainText(["Jkcoxson", "iloader", "SideStore (.io)", "StikStore"]);
+  await page.getByRole("option", { name: "SideStore (.io)", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("fixture-settings") || "{}")["anisetteServer3-1"])).toBe("new.ani.sidestore.io");
   await page.reload();
-  await expect(server).toContainText("StikStore (secondary)");
+  await expect(server).toContainText("SideStore (.io)");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("button", { name: "Sign Out" })).toBeVisible();
   const call = await page.evaluate(() => (window as any).testCalls.find((c: any) => c.command === "login_stored"));
-  expect(call.args.anisetteServer).toBe("ani2.stikstore.app");
+  expect(call.args.anisetteServer).toBe("new.ani.sidestore.io");
 });

@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Trans, useTranslation } from "react-i18next";
 import { ErrorVariant, getErrorSuggestions, parseLinkToken } from "../errors";
-import { useStore } from "../StoreContext";
+import { useAnisetteServer } from "../anisette";
 import { usePlatform } from "../PlatformContext";
 
 export default ({
@@ -31,10 +31,7 @@ export default ({
     operationState.completed.length == operation.steps.length;
 
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
-  const [anisetteServer] = useStore<string>(
-    "anisetteServer",
-    "ani.sidestore.io",
-  );
+  const [anisetteServer] = useAnisetteServer();
   const { platform } = usePlatform();
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [underage, setUnderage] = useState<boolean>(false);

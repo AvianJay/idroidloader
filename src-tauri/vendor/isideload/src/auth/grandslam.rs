@@ -18,8 +18,6 @@ use crate::sideload::cert_identity::APPLE_ROOT;
 use crate::{SideloadError, anisette::AnisetteClientInfo, util::plist::PlistDataExtract};
 
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
-const URL_BAG_CLIENT_INFO: &str =
-    "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
@@ -70,15 +68,10 @@ impl GrandSlam {
 
     async fn fetch_url_bag_from(
         client: &reqwest_middleware::ClientWithMiddleware,
-        mut base_headers: HeaderMap,
+        base_headers: HeaderMap,
         url: &str,
     ) -> Result<Dictionary, Report> {
         debug!("Fetching URL bag from GrandSlam");
-        // Lookup needs the macOS identity even when login uses server-provided client info.
-        base_headers.insert(
-            "X-Mme-Client-Info",
-            HeaderValue::from_static(URL_BAG_CLIENT_INFO),
-        );
         let resp = client
             .get(url)
             .headers(base_headers)
@@ -317,16 +310,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lookup_uses_macos_identity_even_with_windows_anisette() {
+    fn lookup_preserves_configured_client_identity() {
         let (url, server) = crate::test_support::serve(1, |_, request| {
             assert_eq!(request.method, "GET");
-            assert!(request.headers.contains(URL_BAG_CLIENT_INFO));
-            assert!(!request.headers.contains("fixture-windows"));
+            assert!(request.headers.contains("fixture-macos-client"));
+            assert!(request.headers.contains("fixture-agent"));
             plist_to_xml_string(&plist_macro::plist!(dict { "urls": { "gsService": "fixture" } }))
         });
         let headers = GrandSlam::base_headers(
             &AnisetteClientInfo {
-                client_info: "fixture-windows".into(),
+                client_info: "fixture-macos-client".into(),
                 user_agent: "fixture-agent".into(),
             },
             false,

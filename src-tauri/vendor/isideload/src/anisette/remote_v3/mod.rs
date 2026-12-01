@@ -26,7 +26,7 @@ use crate::auth::grandslam::GrandSlam;
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 
-pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.jkcoxson.com";
+pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.iloader.app";
 pub const ANISETTE_STATE_KEY: &str = "anisette_state";
 
 pub struct RemoteV3AnisetteProvider {
@@ -36,6 +36,7 @@ pub struct RemoteV3AnisetteProvider {
     serial_number: String,
     client: reqwest_middleware::ClientWithMiddleware,
     websocket_proxy: Option<String>,
+    client_info_override: Option<AnisetteClientInfo>,
 }
 
 impl RemoteV3AnisetteProvider {
@@ -57,6 +58,7 @@ impl RemoteV3AnisetteProvider {
             serial_number,
             client: Self::build_reqwest_client(None)?,
             websocket_proxy: None,
+            client_info_override: None,
         })
     }
 
@@ -109,6 +111,14 @@ impl RemoteV3AnisetteProvider {
         self
     }
 
+    pub fn set_client_info_override(
+        mut self,
+        client_info_override: Option<AnisetteClientInfo>,
+    ) -> RemoteV3AnisetteProvider {
+        self.client_info_override = client_info_override;
+        self
+    }
+
     async fn request_headers(&self, body: String) -> Result<reqwest::Response, Report> {
         let request = || {
             self.client
@@ -155,8 +165,10 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         self.fetch_headers(Some(sim)).await
     }
 
-    // Can be hardcoded, but apple is changing things so much nowadays it makes more sense to just get it from the server
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
+        if let Some(info) = &self.client_info_override {
+            return Ok(info.clone());
+        }
         let info = self
             .client
             .get(format!("{}/v3/client_info", self.url))
@@ -489,6 +501,40 @@ enum AnisetteHeaders {
 mod tests {
     use super::*;
     use crate::util::storage::InMemoryStorage;
+
+    #[test]
+    fn configured_client_identity_does_not_request_server_metadata() {
+        let (url, server) = crate::test_support::serve(1, |_, request| {
+            assert_eq!(
+                (request.method.as_str(), request.path.as_str()),
+                ("POST", "/v3/get_headers")
+            );
+            r#"{"result":"Headers","X-Apple-I-MD-M":"fixture-mdm","X-Apple-I-MD":"fixture-otp","X-Apple-I-MD-RINFO":"17106176"}"#.into()
+        });
+        let mut provider =
+            RemoteV3AnisetteProvider::new(&url, Box::new(InMemoryStorage::new()), "0".into())
+                .unwrap()
+                .set_client_info_override(Some(AnisetteClientInfo {
+                    client_info: "fixture-mac".into(),
+                    user_agent: "fixture-agent".into(),
+                }));
+        provider.state = Some(AnisetteState {
+            keychain_identifier: [0; 16],
+            adi_pb: Some(Vec::new()),
+        });
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let info = provider.get_client_info().await.unwrap();
+            assert_eq!(
+                (info.client_info.as_str(), info.user_agent.as_str()),
+                ("fixture-mac", "fixture-agent")
+            );
+            assert!(matches!(
+                provider.get_anisette_data().await.unwrap(),
+                AnisetteDataResponse::Data(_)
+            ));
+        });
+        server.join().unwrap();
+    }
 
     #[test]
     fn client_identity_comes_from_server_and_45061_requests_reprovisioning() {

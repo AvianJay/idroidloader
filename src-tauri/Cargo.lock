@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "iloader"
-version = "2.3.4"
+version = "2.4.3"
 dependencies = [
  "chrono",
  "futures",
@@ -2790,6 +2790,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -2871,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "isideload"
-version = "0.4.0"
+version = "0.5.2"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm 0.11.1",

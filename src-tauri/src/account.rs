@@ -1,14 +1,18 @@
 use futures::FutureExt;
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
+    anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
         app_ids::{AppIdsApi, ListAppIdsResponse},
         certificates::{CertificatesApi, DevelopmentCertificate},
         developer_session::DeveloperSession,
     },
-    sideload::{SideloaderBuilder, builder::MaxCertsBehavior, sideloader::Sideloader},
-    util::callbacks::MaxCertsCallbackBox,
+    sideload::{
+        SideloaderBuilder,
+        builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
+        sideloader::Sideloader,
+    },
+    util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
 };
 use rootcause::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -102,10 +106,9 @@ pub async fn delete_account(handle: AppHandle, email: String) -> Result<(), AppE
 #[tauri::command]
 pub fn logged_in_as(sideloader_state: State<'_, SideloaderMutex>) -> Option<String> {
     let sideloader_guard = sideloader_state.lock().unwrap();
-    if let Some(account) = &*sideloader_guard {
-        return Some(account.get_email().to_string());
-    }
-    None
+    sideloader_guard
+        .as_ref()
+        .map(|account| account.get_email().to_string())
 }
 
 #[tauri::command]
@@ -119,13 +122,23 @@ pub async fn reset_anisette_state(handle: AppHandle) -> Result<bool, AppError> {
     delete_anisette(&handle)
 }
 
+// Match iloader 2.4.3 until the Anisette servers report this client identity.
+pub(crate) fn login_client_info() -> AnisetteClientInfo {
+    AnisetteClientInfo {
+        client_info:
+            "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                .to_string(),
+        user_agent: "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0".to_string(),
+    }
+}
+
 async fn login(
     app: &AppHandle,
     window: Window,
     email: &str,
     password: &str,
     anisette_server: String,
-) -> Result<Sideloader<MaxCertsCallbackBox>, AppError> {
+) -> Result<Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>, AppError> {
     let tfa_closure = {
         let window_clone = window.clone();
         move |params: TwoFactorCallbackParams| {
@@ -164,6 +177,7 @@ async fn login(
             RemoteV3AnisetteProvider::default()?
                 .set_serial_number("0".to_string())
                 .set_storage(create_sideloading_storage(app)?)
+                .set_client_info_override(Some(login_client_info()))
                 .set_url(&anisette_url),
         )
         .login(password, Box::new(tfa_closure))
@@ -209,6 +223,9 @@ async fn login(
     let sideloader = SideloaderBuilder::new(dev_session, email.to_lowercase())
         .machine_name("iloader".into())
         .storage(create_sideloading_storage(app)?)
+        .extensions_behavior(ExtensionsBehaviorSelection::Fixed(
+            ExtensionsBehavior::ReuseMain,
+        ))
         .max_certs_behavior(MaxCertsBehavior::Prompt(max_certs_callback))
         .build();
 

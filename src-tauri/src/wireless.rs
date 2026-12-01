@@ -108,9 +108,11 @@ impl RemoteConnection {
         &self,
         sideloader: &mut isideload::sideload::sideloader::Sideloader<
             isideload::util::callbacks::MaxCertsCallbackBox,
+            isideload::util::callbacks::ExtensionsBehaviorCallbackBox,
         >,
         app_path: std::path::PathBuf,
         device: isideload::util::device::IdeviceInfo,
+        pairing_file: &[u8],
     ) -> Result<Option<isideload::sideload::application::SpecialApp>, rootcause::Report> {
         let mut services = self.services.lock().await;
         let RemoteServices { handle, rsd } = &mut *services;
@@ -120,8 +122,9 @@ impl RemoteConnection {
                 rsd,
                 device,
                 app_path,
-                false,
+                true,
                 None::<fn(f32) -> std::future::Ready<()>>,
+                Some(pairing_file),
             )
             .await
     }

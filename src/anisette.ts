@@ -1,10 +1,12 @@
 import { useStore } from "./StoreContext";
 
 export const anisetteServers = [
-  ["ani.jkcoxson.com", "Jkcoxson"],
-  ["ani2.stikstore.app", "StikStore (secondary)"],
+  ["mac-ani.jkcoxson.com", "Jkcoxson"],
+  ["ani.iloader.app", "iloader"],
+  ["new.ani.sidestore.io", "SideStore (.io)"],
+  ["ani3.stikstore.app", "StikStore"],
 ];
 
-// A new preference key retires servers that use the old Android anisette backend.
+// Upstream's new preference key retires both the Android and Windows servers.
 export const useAnisetteServer = () =>
-  useStore<string>("anisetteServerWin", anisetteServers[0][0]);
+  useStore<string>("anisetteServer3-1", anisetteServers[0][0]);
